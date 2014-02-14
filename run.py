@@ -41,7 +41,7 @@ def run(args):
         #print(link.after)
         orig_name = link.href.split('/')[-1]
         with open(os.path.join(output_dir, orig_name), 'w') as f:
-            f.write(link.after)
+            f.write(link.after.encode('utf-8'))
         before_name = 'before_' + link.href.split('/')[-1]
         with open(os.path.join(output_dir, before_name), 'w') as f:
             f.write(link.before.encode('utf-8'))
