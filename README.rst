@@ -8,7 +8,9 @@ mincss
 Clears the junk out of your CSS by finding out which selectors are
 actually not used in your HTML.
 
-By Peter Bengtsson, 2012-2014
+By Peter Bengtsson, 2012-2017
+
+Tested in Python 2.7, 3.3, 3.4 and 3.5
 
 Example
 -------
@@ -23,7 +25,7 @@ Installation
 
 From pip::
 
-    $ pip install --upgrade git+https://github.com/peterbe/mincss
+    $ pip install mincss
 
 Why?
 ----
@@ -65,7 +67,30 @@ this for example:
 
     .logged-in-info {
         /* no mincss */
-    color: pink;
+        color: pink;
     }
 
 That tells ``mincss`` to ignore the whole block and all its selectors.
+
+Ignore CSS
+----------
+
+By default, ``mincss`` will find all ``<link rel="stylesheet" ...`` and
+``<style...>`` tags and process them. If you have a link or an inline
+tag that you don't want ``mincss`` to even notice, simply add this attribute
+to the tag:
+
+::
+
+    data-mincss="ignore"
+
+Leave CSS as is
+---------------
+
+One technique to have a specific CSS selector be ignored by ``mincss`` is to
+put in a comment like ``/* no mincss */`` inside the CSS selectors
+block.
+
+Another way is to leave the whole stylesheet as is. The advantage of doing
+this is if you have a ``link`` or ``style`` tag that you want ``mincss``
+to ignore but still find and include in the parsed result.
