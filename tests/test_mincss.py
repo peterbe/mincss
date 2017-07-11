@@ -42,6 +42,34 @@ class TestMinCSS(unittest.TestCase):
         for i, line in enumerate(expect.strip().splitlines()):
             eq_(line.strip(), lines_after[i].strip())
 
+    def test_ignore_inline(self):
+        html = os.path.join(HERE, 'ignore-inline.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        assert not p.inlines
+
+    def test_no_mincss_inline(self):
+        html = os.path.join(HERE, 'no-mincss-inline.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        eq_(p.inlines[0].before, p.inlines[0].after)
+
+    def test_html_with_empty_style_tag(self):
+        html = os.path.join(HERE, 'one-2.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        eq_(p.inlines, [])
+
+    def test_html_with_totally_empty_style_tag(self):
+        html = os.path.join(HERE, 'one-3.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        eq_(p.inlines, [])
+
     def test_just_one_link(self):
         html = os.path.join(HERE, 'two.html')
         url = 'file://' + html
@@ -61,6 +89,29 @@ class TestMinCSS(unittest.TestCase):
         '''
         for i, line in enumerate(expect.strip().splitlines()):
             eq_(line.strip(), lines_after[i].strip())
+
+    def test_no_mincss_link(self):
+        html = os.path.join(HERE, 'no-mincss-link.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        link = p.links[0]
+        eq_(link.before, link.after)
+
+    def test_ignore_link(self):
+        html = os.path.join(HERE, 'ignore-link.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        assert not p.links
+
+    def test_respect_link_order(self):
+        html = os.path.join(HERE, 'three-links.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        hrefs = [x.href for x in p.links]
+        eq_(hrefs, ['two.css', 'three.css'])
 
     def test_one_link_two_different_pages(self):
         html = os.path.join(HERE, 'two.html')
@@ -102,6 +153,10 @@ class TestMinCSS(unittest.TestCase):
 
         ok_('input[type="search"]::-webkit-search-decoration' in after)
         ok_('input[type="reset"]::-webkit-search-decoration' not in after)
+        ok_('input[type="search"]::-webkit-search-decoration' in after)
+
+        ok_('textarea:-moz-autofill' not in after)
+        ok_(':-moz-autofill' not in after)
 
         ok_('@media (max-width: 900px)' in after)
         ok_('.container .two' in after)
@@ -263,3 +318,53 @@ class TestMinCSS(unittest.TestCase):
             p.make_absolute_url('http://www.com/elsewhere', './style.css'),
             'http://www.com/style.css'
         )
+
+    def test_nth_child(self):
+        html = os.path.join(HERE, 'nth-child.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        after = p.inlines[0].after
+        # These mouse related one should stay, even though they're
+        # currently NOT being acted upon with some input device.
+        ok_('a.actually:hover { font-weight: bold; }' in after)
+        ok_('a.actually:visited { font-weight: bold; }' in after)
+        ok_('a.actually:link { font-weight: bold; }' in after)
+        ok_('a.actually:focus { font-weight: bold; }' in after)
+        ok_('a.actually:active { font-weight: bold; }' in after)
+        # the other selectors with : in them should also stay
+        ok_('div > :first-child { color: pink; }' in after)
+        ok_('div > :last-child { color: brown; }' in after)
+        ok_('div > :not(p) { color: blue; }' in after)
+        ok_('div > :nth-child(2) { color: red; }' in after)
+
+    def test_complex_colons_in_selector_expression(self):
+        html = os.path.join(HERE, 'complex-selector.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        after = p.inlines[0].after
+        ok_('a[href^="javascript:"] { color: pink; }' in after)
+        ok_('a[href^="javascript:"]:after { content: "x"; }' in after)
+
+    def test_before_after(self):
+        html = os.path.join(HERE, 'before-after.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        after = p.inlines[0].after
+        ok_('ul li:after { content: "x"; }' not in after)
+        ok_('ol li:before { content: "x"; }' in after)
+
+    def test_duplicate_media_queries(self):
+        """if two media queries look exactly the same, it shouldn't fail.
+
+        This is kinda hackish but it desperately tries to solve
+        https://github.com/peterbe/mincss/issues/46
+        """
+        html = os.path.join(HERE, 'duplicate-media-queries.html')
+        url = 'file://' + html
+        p = Processor()
+        p.process(url)
+        snippet = '@media screen and (min-width: 600px) {'
+        eq_(p.inlines[0].after.count(snippet), 2)

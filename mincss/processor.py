@@ -26,11 +26,23 @@ except NameError:
     unicode = str
 
 
+INLINE = 'inline'
+LINK = 'link'
+
 RE_FIND_MEDIA = re.compile('(@media.+?)(\{)', re.DOTALL | re.MULTILINE)
 RE_NESTS = re.compile('@(-|keyframes).*?({)', re.DOTALL | re.M)
 RE_CLASS_DEF = re.compile('\.([\w-]+)')
+RE_SELECTOR_TAGS = re.compile('(^|\s)(\w+)')
 RE_ID_DEF = re.compile('#([\w-]+)')
-
+MOUSE_PSEUDO_CLASSES = re.compile(
+    ':(link|hover|active|focus|visited)$', re.M | re.I
+)
+BEFOREAFTER_PSEUDO_CLASSES = re.compile(
+    ':(before|after)$', re.M | re.I
+)
+VENDOR_PREFIXED_PSEUDO_CLASSES = re.compile(
+    ':-(webkit|moz)-'
+)
 
 EXCEPTIONAL_SELECTORS = (
     'html',
@@ -77,10 +89,14 @@ class Processor(object):
         self.optimize_lookup = optimize_lookup
         self._all_ids = set()
         self._all_classes = set()
+        self._all_tags = set()
         self.phantomjs = phantomjs
         self.phantomjs_options = phantomjs_options
+        self._downloaded = {}
 
-    def _download(self, url):
+    def download(self, url):
+        if url in self._downloaded:
+            return self._downloaded[url]
         try:
             with contextlib.closing(urlopen(url)) as response:
                 if response.getcode() is not None:
@@ -89,19 +105,22 @@ class Processor(object):
                             '%s -- %s ' % (url, response.getcode())
                         )
                 content = response.read()
-                return unicode(content,
-                               get_charset(response))
+                content = unicode(content, get_charset(response))
+                self._downloaded[url] = content
+                return content
         except IOError:
             raise IOError(url)
 
-    def _download_with_phantomjs(self, url):
+    def download_with_phantomjs(self, url):
         if self.phantomjs is True:
             # otherwise, assume it's a path
-            self.phantomjs = 'phantomjs'
+            phantomjs = 'phantomjs'
         elif not os.path.isfile(self.phantomjs):
             raise IOError('%s is not a path to phantomjs' % self.phantomjs)
+        else:
+            phantomjs = self.phantomjs
 
-        command = [self.phantomjs]
+        command = [phantomjs]
         if self.phantomjs_options:
             if 'load-images' not in self.phantomjs_options:
                 # not entirely sure if this helps but there can't be any point
@@ -132,22 +151,26 @@ class Processor(object):
         for url in urls:
             self.process_url(url)
 
-        for identifier in sorted(self.blocks.keys(), key=lambda x: str(x[0])):
+        for identifier in sorted(self.blocks.keys()):
             content = self.blocks[identifier]
             processed = self._process_content(content, self._bodies)
 
-            if isinstance(identifier[0], int):
-                line, url = identifier
+            if identifier[1] == INLINE:
+                line, _, url, no_mincss = identifier
+                if no_mincss:
+                    processed = content
                 self.inlines.append(
                     InlineResult(
                         line,
                         url,
                         content,
-                        processed
+                        processed,
                     )
                 )
             else:
-                url, href = identifier
+                _, _, url, href, no_mincss = identifier
+                if no_mincss:
+                    processed = content
                 self.links.append(
                     LinkResult(
                         href,
@@ -158,10 +181,25 @@ class Processor(object):
 
     def process_url(self, url):
         if self.phantomjs:
-            html = self._download_with_phantomjs(url)
+            html = self.download_with_phantomjs(url)
         else:
-            html = self._download(url)
+            html = self.download(url)
         self.process_html(html.strip(), url=url)
+
+    def _find_all_ids_classes_and_tags(self, element):
+        for each in element:
+            identifier = each.attrib.get('id')
+            if identifier:
+                self._all_ids.add(identifier)
+            classes = each.attrib.get('class')
+            if classes:
+                for class_ in classes.split():
+                    self._all_classes.add(class_)
+
+            self._all_tags.add(each.tag)
+
+            # recurse!
+            self._find_all_ids_classes_and_tags(each)
 
     def process_html(self, html, url):
         parser = etree.HTMLParser(encoding='utf-8')
@@ -176,31 +214,58 @@ class Processor(object):
         body, = CSSSelector('body')(page)
         self._bodies.append(body)
         if self.optimize_lookup:
-            for each in body.iter():
-                identifier = each.attrib.get('id')
-                if identifier:
-                    self._all_ids.add(identifier)
-                classes = each.attrib.get('class')
-                if classes:
-                    for class_ in classes.split():
-                        self._all_classes.add(class_)
+            self._all_tags.add('body')
+            self._find_all_ids_classes_and_tags(body)
 
         for style in CSSSelector('style')(page):
-            first_line = style.text.strip().splitlines()[0]
-            for i, line in enumerate(lines):
+            try:
+                first_line = style.text.strip().splitlines()[0]
+            except IndexError:
+                # meaning the inline style tag was just whitespace
+                continue
+            except AttributeError:
+                # happend when the style tag has absolute nothing it
+                # not even whitespace
+                continue
+            no_mincss = False
+            try:
+                data_attrib = style.attrib['data-mincss'].lower()
+                if data_attrib == 'ignore':
+                    continue
+                elif data_attrib == 'no':
+                    no_mincss = True
+
+            except KeyError:
+                # happens if the attribute key isn't there
+                pass
+
+            for i, line in enumerate(lines, start=1):
                 if line.count(first_line):
-                    key = (i + 1, url)
+                    key = (i, INLINE, url, no_mincss)
                     self.blocks[key] = style.text
                     break
 
+        i = 0
         for link in CSSSelector('link')(page):
             if (
                 link.attrib.get('rel', '') == 'stylesheet' or
                 link.attrib['href'].lower().split('?')[0].endswith('.css')
             ):
+                no_mincss = False
+                try:
+                    data_attrib = link.attrib['data-mincss'].lower()
+                    if data_attrib == 'ignore':
+                        continue
+                    if data_attrib == 'no':
+                        no_mincss = True
+                except KeyError:
+                    # happens if the attribute key isn't there
+                    pass
+
                 link_url = self.make_absolute_url(url, link.attrib['href'])
-                key = (link_url, link.attrib['href'])
-                self.blocks[key] = self._download(link_url)
+                key = (i, LINK, link_url, link.attrib['href'], no_mincss)
+                i += 1
+                self.blocks[key] = self.download(link_url)
                 if self.preserve_remote_urls:
                     self.blocks[key] = self._rewrite_urls(
                         self.blocks[key],
@@ -325,8 +390,8 @@ class Processor(object):
             )
 
         for temp_key, old, __ in inner_improvements:
-            assert old in content
-            content = content.replace(old, temp_key)
+            assert old in content, old
+            content = content.replace(old, temp_key, 1)
 
         _regex = re.compile('((.*?){(.*?)})', re.DOTALL | re.M)
 
@@ -352,18 +417,25 @@ class Processor(object):
                 s = selector.strip()
                 if s in EXCEPTIONAL_SELECTORS:
                     continue
+                simplified = self._simplified_selector(s)
 
-                if s in _already_found:
+                if simplified.endswith('>'):
+                    # Things like "foo.bar > :first-child" is valid,
+                    # but once simplified you're left with
+                    # "foo.bar >" which can never be found because
+                    # it's an invalid selector. Best to avoid.
                     found = True
-                elif s in _already_tried:
+                elif simplified in _already_found:
+                    found = True
+                elif simplified in _already_tried:
                     found = False
                 else:
-                    found = self._found(bodies, s)
+                    found = self._found(bodies, simplified)
 
                 if found:
-                    _already_found.add(s)
+                    _already_found.add(simplified)
                 else:
-                    _already_tried.add(s)
+                    _already_tried.add(simplified)
                     perfect = False
                     improved = re.sub(
                         '%s,?\s*' % re.escape(s),
@@ -429,15 +501,40 @@ class Processor(object):
                     # don't bother then
                     return False
 
-        r = self._selector_query_found(bodies, selector)
-        return r
+        # If the last part of the selector is a tag like
+        # ".foo blockquote" or "sometag" then we can look for it
+        # in plain HTML as a form of optimization
+        last_part = selector.split()[-1]
+        # if self._all_tags and '"' not in selector:
+        if not re.findall('[^\w \.]', selector):
+            # It's a trivial selector. Like "tag.myclass",
+            # or ".one.two". Let's look for some cheap wins
+            if self._all_tags:
+                # If the selector is quite simple, we can fish out
+                # all tags mentioned in it and do a quick lookup using
+                # simply the tag name.
+                for prefix, tag in RE_SELECTOR_TAGS.findall(selector):
+                    if tag not in self._all_tags:
+                        # If the tag doesn't even exist in the HTML,
+                        # don't bother.
+                        return False
+
+        return self._selector_query_found(bodies, selector)
+
+    @staticmethod
+    def _simplified_selector(selector):
+        # If the select has something like :active or :hover,
+        # then evaluate it as if it's without that pseudo class
+        return selector.split(':')[0].strip()
 
     def _selector_query_found(self, bodies, selector):
-        selector = selector.split(':')[0]
-
         if '}' in selector:
             # XXX does this ever happen any more?
             return
+
+        if selector.endswith('>'):
+            # It's
+            return False
 
         for body in bodies:
             try:
@@ -446,9 +543,11 @@ class Processor(object):
             except SelectorSyntaxError:
                 print('TROUBLEMAKER', file=sys.stderr)
                 print(repr(selector), file=sys.stderr)
+                return True  # better be safe and let's keep it
             except ExpressionError:
                 print('EXPRESSIONERROR', file=sys.stderr)
                 print(repr(selector), file=sys.stderr)
+                return True  # better be safe and let's keep it
         return False
 
     @staticmethod
