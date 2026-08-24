@@ -3,9 +3,22 @@ from __future__ import print_function
 import io
 import os
 import time
+from urllib.parse import urlparse
 
 from mincss import __version__
 from .processor import Processor
+
+
+def filename_from_href(href):
+    """Return a filesystem-safe filename derived from a URL's href.
+
+    Using the raw last path segment of a URL (including any query string)
+    as a filename fails on Windows with OSError: [Errno 22] Invalid
+    argument, since characters like '?' and '=' are not valid in Windows
+    filenames. This drops the query string and fragment, keeping only the
+    URL's path basename.
+    """
+    return os.path.basename(urlparse(href).path)
 
 
 def run(args):
@@ -37,10 +50,10 @@ def run(args):
         os.mkdir(output_dir)
     for link in p.links:
         print('FOR', link.href)
-        orig_name = link.href.split('/')[-1]
+        orig_name = filename_from_href(link.href)
         with io.open(os.path.join(output_dir, orig_name), 'w') as f:
             f.write(link.after)
-        before_name = 'before_' + link.href.split('/')[-1]
+        before_name = 'before_' + orig_name
         with io.open(os.path.join(output_dir, before_name), 'w') as f:
             f.write(link.before)
         print('Files written to', output_dir)
